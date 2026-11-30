@@ -3,8 +3,8 @@ Copyright (C) 2026 Karim Joseph Nassar (Vathography) - https://vathography.com
 Licensed under AGPL-3.0-only, with an additional permission for output (see LICENSE).
 
 These nodes contain no third-party source code and no model weights. They run on
-ComfyUI's own native Marigold V2 support (the see-through loader decodes its 4-bit
-nf4 backbone in plain PyTorch) and use the following works, which are installed
+ComfyUI's own native Marigold V2 support (the nf4 loader decodes its 4-bit
+backbone in plain PyTorch) and use the following works, which are installed
 separately and keep their own licenses:
 
 - Marigold V2 (huawei-bayerlab) - Apache License 2.0

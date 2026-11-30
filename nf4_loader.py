@@ -14,7 +14,7 @@ import folder_paths
 from . import native_backend as NB
 
 FORMAT = "vathography-nf4-v1"
-MARKER = NB.SEE_THROUGH_MARKER
+MARKERS = {"see-through": NB.SEE_THROUGH_MARKER, "depth": NB.DEPTH_NF4_MARKER}
 
 
 def nf4_decode(packed, absmax, quant_map, shape, blocksize):
@@ -27,8 +27,8 @@ def nf4_decode(packed, absmax, quant_map, shape, blocksize):
 
 
 class NF4Linear(torch.nn.Module):
-    """A Linear layer of the see-through backbone: nf4 weight (or plain bf16 for the two layers kept unquantised),
-    the see-through LoRA added unmerged. Same computation as the Marigold V2 reference (bitsandbytes Linear4bit +
+    """A Linear layer of the nf4 backbone: nf4 weight (or plain bf16 for the two layers kept unquantised),
+    the Marigold V2 LoRA added unmerged. Same computation as the Marigold V2 reference (bitsandbytes Linear4bit +
     PEFT LoRA): input to bf16, weight decoded to bf16, linear, + LoRA in fp32, output back to the input dtype.
     The tensors are parameters so ComfyUI counts, loads and unloads them; a layer left in RAM by a partial load
     moves its tensors to the input's device on each call."""
@@ -68,11 +68,16 @@ class NF4Linear(torch.nn.Module):
         return out.to(x.dtype)
 
 
-def _lora_is_see_through(lora):
+def _lora_family(lora):
+    """'see-through', 'depth' or None, from the LoRA's img_in lora_B fingerprint."""
     t = lora.get("diffusion_model.img_in.lora_B.weight")
     if t is None:
-        return False
-    return abs(float(t.float().abs().sum()) - NB.LORA_FINGERPRINTS["see-through"]) < 0.05
+        return None
+    s = float(t.float().abs().sum())
+    for name, ref in NB.LORA_FINGERPRINTS.items():
+        if abs(s - ref) < 0.05:
+            return name
+    return None
 
 
 class VathographySeeThroughLoader:
@@ -80,18 +85,23 @@ class VathographySeeThroughLoader:
     FUNCTION = "load"
     RETURN_TYPES = ("MODEL",)
     RETURN_NAMES = ("model",)
-    OUTPUT_TOOLTIPS = ("The see-through model, ready for 'ModelSamplingAuraFlow' and the Marigold V2 Tiled Depth node.",)
-    DESCRIPTION = ("Loads the Marigold V2 see-through model (depth behind glass) the way it was trained: the 4-bit (nf4) "
-                   "Qwen-Image-Edit-2509 backbone plus the see-through LoRA. Replaces 'Load Diffusion Model' and "
-                   "'LoraLoaderModelOnly' in the see-through workflow. No extra Python package needed.")
+    OUTPUT_TOOLTIPS = ("The Marigold V2 model on its nf4 backbone, ready for 'ModelSamplingAuraFlow' and the Marigold V2 "
+                       "Tiled Depth node.",)
+    DESCRIPTION = ("Loads a Marigold V2 model on the 4-bit (nf4) Qwen-Image-Edit-2509 backbone it was trained on, with "
+                   "its LoRA: the see-through LoRA (depth behind glass) or the regular depth LoRA. For the depth model, "
+                   "use it for photos with a side under 1536 px: there the whole map comes from one pass, and the "
+                   "nf4 backbone leaves fewer artefacts than int8, most visible after Depth Relief Increase. Replaces "
+                   "'Load Diffusion Model' and 'LoraLoaderModelOnly'. No extra Python package needed.")
 
     @classmethod
     def INPUT_TYPES(cls):
         return {"required": {
             "backbone": (folder_paths.get_filename_list("diffusion_models"),
-                         {"tooltip": "marigold_v2_see_through_qwen_image_edit_2509_nf4.safetensors (models/diffusion_models)."}),
+                         {"tooltip": "marigold_v2_see_through_qwen_image_edit_2509_nf4.safetensors (models/diffusion_models), "
+                                     "the nf4 backbone shared by both models."}),
             "lora": (folder_paths.get_filename_list("loras"),
-                     {"tooltip": "marigold_v2_depth_see_through.safetensors, the see-through LoRA (models/loras)."}),
+                     {"tooltip": "marigold_v2_depth_see_through.safetensors (see-through) or "
+                                 "marigold_v2_depth_log_stage2.safetensors (depth), from models/loras."}),
         }}
 
     def load(self, backbone, lora):
@@ -99,12 +109,14 @@ class VathographySeeThroughLoader:
         with safe_open(path, "pt") as f:
             meta = f.metadata() or {}
         if meta.get("format") != FORMAT or meta.get("double_quant") != "false" or "unet_config" not in meta:
-            raise ValueError(f"'{backbone}' is not the see-through nf4 backbone. Choose "
+            raise ValueError(f"'{backbone}' is not the Marigold V2 nf4 backbone. Choose "
                              "marigold_v2_see_through_qwen_image_edit_2509_nf4.safetensors.")
         lsd = comfy.utils.load_torch_file(folder_paths.get_full_path_or_raise("loras", lora), safe_load=True)
-        if not _lora_is_see_through(lsd):
-            raise ValueError(f"'{lora}' is not the see-through LoRA. Choose marigold_v2_depth_see_through.safetensors "
-                             "(the regular depth model uses the int8 backbone and the template's loaders instead).")
+        family = _lora_family(lsd)
+        if family is None:
+            raise ValueError(f"'{lora}' is not a Marigold V2 depth LoRA this loader knows. Choose "
+                             "marigold_v2_depth_see_through.safetensors (see-through) or "
+                             "marigold_v2_depth_log_stage2.safetensors (depth).")
 
         unet_config = json.loads(meta["unet_config"])
         model_config = comfy.model_detection.model_config_from_unet_config(unet_config)
@@ -137,11 +149,11 @@ class VathographySeeThroughLoader:
         bad = [n for n, m in mods.items() if isinstance(m, NF4Linear) and m.packed is None and m.weight is None]
         if bad:
             raise ValueError(f"the backbone file lacks weights for {len(bad)} layers (e.g. {bad[0]})")
-        model.vathography_model = MARKER
+        model.vathography_model = MARKERS[family]
         n_q = sum(1 for m in mods.values() if isinstance(m, NF4Linear) and m.packed is not None)
-        print(f"[tiled] see-through loader: {n_q} nf4 layers, LoRA on {n_l} layers, backbone {backbone}", flush=True)
+        print(f"[tiled] nf4 loader: {family} LoRA, {n_q} nf4 layers, LoRA on {n_l} layers, backbone {backbone}", flush=True)
         return (patcher,)
 
 
 NODE_CLASS_MAPPINGS = {"VathographySeeThroughLoader": VathographySeeThroughLoader}
-NODE_DISPLAY_NAME_MAPPINGS = {"VathographySeeThroughLoader": "Marigold V2 See-through Loader - Vathography"}
+NODE_DISPLAY_NAME_MAPPINGS = {"VathographySeeThroughLoader": "Marigold V2 nf4 Loader - Vathography"}

@@ -247,7 +247,7 @@ def stretch_near_bright(S, lo_pct=STRETCH_LO, hi_pct=STRETCH_HI):
     return (1.0 - n).astype(np.float32), info
 
 
-# ----------------------------------------------------------------------------- vendored Laplacian primitives
+# ----------------------------------------------------------------------------- Laplacian pyramid primitives
 MIN_COARSE_DIM = 8
 
 

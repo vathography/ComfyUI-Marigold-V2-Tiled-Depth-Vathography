@@ -45,7 +45,9 @@ VAE_KEY = "decoder.head.2.bias"
 VAE_FINGERPRINTS = {"depth": (0.00994873046875, 0.0007476806640625),
                     "see-through": (0.010009765625, 0.000492095947265625)}
 MODEL_FILES = {"depth": "marigold_v2_depth_log_stage2", "see-through": "marigold_v2_depth_see_through"}
-SEE_THROUGH_MARKER = "see-through-nf4"     # set on the model by the See-through Loader
+SEE_THROUGH_MARKER = "see-through-nf4"     # set on the model by the nf4 Loader with the see-through LoRA
+DEPTH_NF4_MARKER = "depth-nf4"             # set on the model by the nf4 Loader with the depth LoRA
+NF4_MARKERS = {SEE_THROUGH_MARKER: "see-through", DEPTH_NF4_MARKER: "depth"}
 
 
 def _lora_family(model):
@@ -76,16 +78,17 @@ def identify_model(model, vae):
     is refused (the map would be wrong without any visible error); an unknown LoRA falls back to the depth recipe."""
     lora, vf = _lora_family(model), _vae_family(vae)
     warnings = []
-    if getattr(model.model, "vathography_model", None) == SEE_THROUGH_MARKER:
+    family = NF4_MARKERS.get(getattr(model.model, "vathography_model", None))
+    if family is not None:
         if model.patches.get(LORA_KEY):
-            raise ValueError("a LoRA loader was added after the See-through Loader, which already applies the "
-                             "see-through LoRA. Remove the extra LoRA loader.")
-        if vf and vf != "see-through":
-            raise ValueError(f"the See-through Loader is wired with the {vf} model's VAE ({MODEL_FILES[vf]}_vae). "
-                             "Load marigold_v2_depth_see_through_vae.safetensors.")
+            raise ValueError(f"a LoRA loader was added after the nf4 Loader, which already applies the {family} LoRA. "
+                             "Remove the extra LoRA loader.")
+        if vf and vf != family:
+            raise ValueError(f"the nf4 Loader holds the {family} LoRA but is wired with the {vf} model's VAE "
+                             f"({MODEL_FILES[vf]}_vae). Load {MODEL_FILES[family]}_vae.safetensors.")
         if vf is None:
-            warnings.append("the VAE is not one of the two Marigold V2 depth VAEs this node knows; the see-through recipe is used")
-        return "see-through", warnings
+            warnings.append(f"the VAE is not one of the two Marigold V2 depth VAEs this node knows; the {family} recipe is used")
+        return family, warnings
     if lora and vf and lora != vf:
         raise ValueError(
             f"the LoRA is the {lora} model ({MODEL_FILES[lora]}) but the VAE is the {vf} model ({MODEL_FILES[vf]}_vae). "
@@ -98,7 +101,7 @@ def identify_model(model, vae):
         warnings.append(f"the VAE is not one of the two Marigold V2 depth VAEs this node knows; the {lora} recipe is used")
     if lora == "see-through":
         warnings.append("the see-through LoRA runs on a non-nf4 backbone: it loses part of the depth behind glass. "
-                        "Load it with the 'Marigold V2 See-through Loader' instead")
+                        "Load it with the 'Marigold V2 nf4 Loader' instead")
     return lora, warnings
 
 

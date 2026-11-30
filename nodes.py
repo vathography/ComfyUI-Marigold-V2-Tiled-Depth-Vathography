@@ -44,7 +44,7 @@ def run_pipeline(photo, infer, tile=TILE, log=print, progress=None, merge_device
     single = W < tile or H < tile
     if single:
         plan, inputs = None, [m1_native]
-        info["mode"] = f"single pass (photo smaller than one {tile}px tile)"
+        info["mode"] = f"single pass (one side of the photo is under {tile} px)"
         log(f"[tiled] {info['mode']}: the global pass alone, no tiles")
     else:
         plan = TC.make_plan(W, H, tile, TC.OVERLAP)
@@ -145,7 +145,7 @@ class VathographyMarigoldTiledDepth:
                 comfy.model_management.soft_empty_cache()
                 raise RuntimeError(
                     f"This GPU ran out of memory on one {TILE}-px tile ({str(e)[:120]}). Close other programs using the GPU "
-                    f"and run again; {MIN_VRAM_TEXT}. Smaller tiles are not offered because they were judged clearly worse.") from e
+                    f"and run again; {MIN_VRAM_TEXT}. Smaller tiles are not offered: they give clearly worse depth maps.") from e
             binfo.update(bi)
             return preds
 
@@ -154,12 +154,17 @@ class VathographyMarigoldTiledDepth:
         notes = []
         if binfo.get("encode_fallback") or binfo.get("decode_fallback"):
             notes.append(f"the VAE ran tiled (not enough GPU memory) for {binfo['encode_fallback']} encode(s) / "
-                         f"{binfo['decode_fallback']} decode(s): same result, slower run")
+                         f"{binfo['decode_fallback']} decode(s): the map differs slightly from a regular run, slower run")
+        nf4 = getattr(model.model, "vathography_model", None) in NB.NF4_MARKERS
+        if info["mode"].startswith("single pass") and recipe == "depth" and not nf4:
+            notes.append("one side of the photo is under 1536 px: the whole map comes from one pass. A non-nf4 backbone "
+                         "(e.g. the template's int8) can leave faint artefacts that Depth Relief Increase makes visible; "
+                         "the nf4 template gives cleaner results there.")
         depth = torch.from_numpy(out)[None, :, :, None].repeat(1, 1, 1, 3).to(comfy.model_management.intermediate_device())
         wall = time.time() - T0
         lines = [f"Marigold V2 Tiled Depth - Vathography — {info['mode']}",
                  f"model: {recipe} ({NB.MODEL_FILES[recipe]})"
-                 + (", nf4 backbone" if getattr(model.model, "vathography_model", None) == NB.SEE_THROUGH_MARKER else ""),
+                 + (", nf4 backbone" if nf4 else ""),
                  f"photo {info['canvas'][0]}x{info['canvas'][1]} | tile {info['tile']} + decoy strip {TC.TILE_STRIP} | "
                  f"global {info['m1_grid'][0]}x{info['m1_grid'][1]} ({info['m1_mp']} MP)",
                  f"inference {info['infer_s']} s | total {wall:.1f} s",
